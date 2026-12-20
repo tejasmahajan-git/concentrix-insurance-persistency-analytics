@@ -70,6 +70,25 @@ p{color:var(--ink2)}
 [data-testid="stSidebar"] p,[data-testid="stSidebar"] label,[data-testid="stSidebar"] span,[data-testid="stSidebar"] small{color:#D8E5E0}
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"]{color:#9CB5AC}
 [data-testid="stSidebar"] hr{border-color:#31534C}
+[data-testid="stSidebar"] hr{margin:1.15rem 0}
+[data-testid="stSidebar"] .side-title{display:flex;align-items:center;gap:.55rem;color:#9CC9B9;font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;margin:.2rem 0 .85rem}
+[data-testid="stSidebar"] .side-title:after{content:'';flex:1;height:1px;background:#31534C}
+[data-testid="stSidebar"] label p,[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p{color:#E6F0EC;font-size:13px;font-weight:600;letter-spacing:0}
+[data-testid="stSidebar"] [data-testid="stTooltipIcon"] svg,[data-testid="stSidebar"] [data-testid="stTooltipHoverTarget"] svg{color:#9CB5AC;stroke:#9CB5AC}
+[data-testid="stSidebar"] [data-testid="stExpander"]{background:#193A34;border:1px solid #31534C;border-radius:12px}
+[data-testid="stSidebar"] [data-testid="stExpander"] details,[data-testid="stSidebar"] [data-testid="stExpander"] summary{background:transparent;border-radius:12px}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary:hover{background:#1F4740}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary,[data-testid="stSidebar"] [data-testid="stExpander"] summary *{color:#E6F0EC!important;font-size:13.5px;font-weight:600}
+[data-testid="stSidebar"] [data-testid="stExpander"] svg{color:#9CC9B9;fill:#9CC9B9}
+[data-testid="stSidebar"] [data-testid="stAlert"],[data-testid="stSidebar"] [data-testid="stAlertContainer"]{background:rgba(38,124,112,.22);border:1px solid rgba(156,201,185,.35);border-radius:12px}
+[data-testid="stSidebar"] [data-testid="stAlert"] *{color:#E3F5EE!important;font-size:13px;font-weight:600}
+[data-testid="stSidebar"] [data-testid="stAlert"] svg{fill:#7FD1B9!important}
+[data-testid="stSidebar"] [data-baseweb="select"]>div,[data-testid="stSidebar"] [data-baseweb="input"]>div,[data-testid="stSidebar"] [data-testid="stNumberInputContainer"]{background:#F6F7F4;border:1px solid #D3DCD7}
+[data-testid="stSidebar"] [data-baseweb="select"] span,[data-testid="stSidebar"] [data-baseweb="select"] div,[data-testid="stSidebar"] input{color:#10211F!important;font-size:13.5px}
+[data-testid="stSidebar"] [data-baseweb="select"] [data-baseweb="tag"],[data-testid="stSidebar"] [data-baseweb="select"] div[value]{white-space:normal}
+[data-testid="stSidebar"] .stButton>button{min-height:2.8rem;font-size:14px;letter-spacing:.01em;box-shadow:0 8px 20px -12px rgba(0,0,0,.6)}
+[data-testid="stSidebar"] .stButton>button:disabled{background:#3A5A53;border-color:#4C6F66;color:#9CB5AC}
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{color:#9CB5AC;font-size:12px;line-height:1.55}
 [data-testid="stSidebar"] [data-testid="stFileUploader"] section{background:#193A34;border:1px dashed #55776D}
 [data-testid="stSidebar"] .stButton>button{background:var(--maroon);color:white;border:1px solid #C04A60;border-radius:10px;font-weight:700}
 [data-testid="stSidebar"] .stButton>button:hover{background:#BD3A55;color:white}
@@ -370,7 +389,7 @@ def cached_analysis(file_key: str, file_bytes: bytes, ecs_grace_days: int, bound
 # -----------------------------------------------------------------------------
 with st.sidebar:
     html('<div style="display:flex;align-items:center;gap:11px;padding:.1rem 0 1.1rem"><div style="width:42px;height:42px;border-radius:12px;background:#A52A43;color:white;display:grid;place-items:center;font:600 25px Playfair Display">C</div><div><div style="font:600 20px Playfair Display;color:#F6FAF7">Concentrix</div><div style="font-size:11px;color:#9CB5AC;letter-spacing:.08em;text-transform:uppercase">Payment intelligence</div></div></div>')
-    st.markdown("**DATA & MODEL CONTROLS**")
+    html('<div class="side-title">Data source</div>')
     # Prefer the workbook bundled in the repository. The uploader is an optional
     # override, not a requirement for the standard deployed dashboard.
     local_candidates = [
@@ -380,28 +399,28 @@ with st.sidebar:
     ]
     local_default = next((p for p in local_candidates if p.is_file()), None)
     local_bytes = local_default.read_bytes() if local_default else None
-    with st.expander("Use a different workbook (optional)", expanded=False):
+    with st.expander("Use a different workbook", expanded=False):
         uploaded = st.file_uploader(
-            "Replace the bundled case-study workbook", type=["xlsx"],
+            "Upload .xlsx to replace the bundled file", type=["xlsx"],
             help="Normally you do not need to upload anything: the supplied workbook is bundled with this app."
         )
     file_bytes = uploaded.getvalue() if uploaded is not None else local_bytes
     if uploaded is not None:
-        st.success("Using the alternative workbook you uploaded.")
+        st.success("Using your uploaded workbook")
     elif local_bytes is not None:
-        st.success("Supplied Concentrix workbook loaded automatically.")
+        st.success("Bundled workbook loaded")
     else:
         st.error("The bundled workbook W25823-XLS-ENG.xlsx is missing. Add it beside app.py in the GitHub repository, or use the optional uploader above.")
     st.divider()
-    st.markdown("**TARGET OPERATIONALISATION**")
-    grace_days = st.number_input("ECS grace period (calendar days)", min_value=0, max_value=30, value=5, step=1,
+    html('<div class="side-title">Target definition</div>')
+    grace_days = st.number_input("ECS grace period (days)", min_value=0, max_value=30, value=5, step=1,
                                  help="The five-day ECS exception is an explicit assumption based on the available workbook.")
-    boundary = st.selectbox("Payment deadline boundary", [
+    boundary = st.selectbox("Deadline boundary", [
         "On or before deadline = on time", "Strictly before deadline = on time"
-    ], index=0, help="Changing this setting changes target labels and every model result.")
+    ], index=0, format_func=lambda v: "On or before deadline" if v.startswith("On") else "Strictly before deadline", help="Changing this setting changes target labels and every model result.")
     st.divider()
-    st.caption("Primary models exclude ECS Status because it is used to construct the target deadline. A second run includes it for sensitivity analysis.")
-    run_btn = st.button("Run / refresh analysis", type="primary", use_container_width=True, disabled=file_bytes is None)
+    st.caption("ECS Status is excluded from the primary models because it sets the target deadline. A second run includes it as a sensitivity check.")
+    run_btn = st.button("Run analysis", type="primary", use_container_width=True, disabled=file_bytes is None)
 
 # -----------------------------------------------------------------------------
 # Main shell
@@ -438,7 +457,7 @@ if run_btn or "concentrix_analysis" not in st.session_state:
         st.stop()
 
 if st.session_state.get("concentrix_signature") != signature:
-    st.warning("Your target or analysis settings have changed. Select **Run / refresh analysis** in the sidebar to regenerate the results.")
+    st.warning("Your target or analysis settings have changed. Select **Run analysis** in the sidebar to regenerate the results.")
     st.stop()
 
 res = st.session_state["concentrix_analysis"]
