@@ -93,3 +93,8 @@ These values describe the aggregate analysis outputs included with this project 
 ## Responsible use
 
 This is an academic analytical project, not a production underwriting or customer-decision system. Predictive importance is not causation. Validate target timing, data permissions, fairness, calibration and operational thresholds before any real-world use.
+
+
+## Streamlit deployment
+
+The supplied `W25823-XLS-ENG.xlsx` workbook is included beside `app.py`. The dashboard loads it automatically at startup; the sidebar's alternative-workbook uploader is optional. In Streamlit Community Cloud, set the repository root as the app's working directory and select `app.py` as the main file. Keep the repository private because the workbook contains policy-level records and identifiers.

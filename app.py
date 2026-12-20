@@ -211,13 +211,13 @@ def make_pipeline(x: pd.DataFrame, model_name: str) -> Pipeline:
     return Pipeline([("preprocess", prep), ("model", estimator)])
 
 
-def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float, run_importance: bool):
+def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float):
     x_train, x_val = x.loc[dev], x.loc[~dev]
     y_train, y_val = y.loc[dev], y.loc[~dev]
     if y_train.nunique() < 2 or y_val.nunique() < 2:
         raise ValueError("Both development and validation samples must contain both target classes.")
 
-    rows, fitted, probabilities, predictions, importances = [], {}, {}, {}, {}
+    rows, fitted, probabilities, predictions = [], {}, {}, {}
     for name in ["Logistic Regression", "Decision Tree", "Random Forest"]:
         pipe = make_pipeline(x, name)
         pipe.fit(x_train, y_train)
@@ -235,23 +235,32 @@ def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float
             "TN": tn, "FP": fp, "FN": fn, "TP": tp,
         })
         fitted[name], probabilities[name], predictions[name] = pipe, prob, pred
-        if run_importance:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                pi = permutation_importance(
-                    pipe, x_val, y_val, n_repeats=5, random_state=42,
-                    scoring="roc_auc", n_jobs=-1,
-                )
-            importances[name] = pd.DataFrame({
-                "Indicator": x.columns,
-                "Importance": pi.importances_mean,
-                "Std. deviation": pi.importances_std,
-            }).sort_values("Importance", ascending=False)
     return {
         "metrics": pd.DataFrame(rows), "models": fitted,
         "probabilities": probabilities, "predictions": predictions,
-        "importances": importances, "x_validation": x_val, "y_validation": y_val,
+        "importances": {}, "x_validation": x_val, "y_validation": y_val,
     }
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_importance(_primary: dict, key: tuple):
+    """Permutation importance, computed only when the user asks for it.
+    `key` (file hash + settings) is the cache key; `_primary` is not hashed."""
+    x_val, y_val = _primary["x_validation"], _primary["y_validation"]
+    out = {}
+    for name, pipe in _primary["models"].items():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pi = permutation_importance(
+                pipe, x_val, y_val, n_repeats=5, random_state=42,
+                scoring="roc_auc", n_jobs=-1,
+            )
+        out[name] = pd.DataFrame({
+            "Indicator": x_val.columns,
+            "Importance": pi.importances_mean,
+            "Std. deviation": pi.importances_std,
+        }).sort_values("Importance", ascending=False)
+    return out
 
 
 def calculate_metrics(y_true, probability, threshold):
@@ -266,8 +275,8 @@ def calculate_metrics(y_true, probability, threshold):
     }, pred
 
 
-@st.cache_data(show_spinner=False, max_entries=4)
-def cached_analysis(file_bytes: bytes, ecs_grace_days: int, boundary: str, run_importance: bool):
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_analysis(file_key: str, file_bytes: bytes, ecs_grace_days: int, boundary: str):
     raw = pd.read_excel(io.BytesIO(file_bytes), sheet_name="Raw Data")
     required = {"Unique_Id", "Settlement_Date", "Due_Date", "Login_Date", "ECS_Status", "Sample"}
     missing = required.difference(raw.columns)
@@ -279,9 +288,9 @@ def cached_analysis(file_bytes: bytes, ecs_grace_days: int, boundary: str, run_i
     sample = pd.to_numeric(raw.loc[valid, "Sample"], errors="coerce")
     dev = sample.eq(1)
     primary_x = features.drop(columns=["ECS_Status"], errors="ignore")
-    primary = score_models(primary_x, target, dev, 0.5, run_importance)
+    primary = score_models(primary_x, target, dev, 0.5)
     sensitivity_x = features.copy()
-    sensitivity = score_models(sensitivity_x, target, dev, 0.5, False)
+    sensitivity = score_models(sensitivity_x, target, dev, 0.5)
 
     primary_metrics = primary["metrics"].copy()
     sensitivity_metrics = sensitivity["metrics"].copy()
@@ -337,13 +346,27 @@ def cached_analysis(file_bytes: bytes, ecs_grace_days: int, boundary: str, run_i
 with st.sidebar:
     html('<div style="display:flex;align-items:center;gap:11px;padding:.1rem 0 1.1rem"><div style="width:42px;height:42px;border-radius:12px;background:#A52A43;color:white;display:grid;place-items:center;font:600 25px Playfair Display">C</div><div><div style="font:600 20px Playfair Display;color:#F6FAF7">Concentrix</div><div style="font-size:11px;color:#9CB5AC;letter-spacing:.08em;text-transform:uppercase">Payment intelligence</div></div></div>')
     st.markdown("**DATA & MODEL CONTROLS**")
-    uploaded = st.file_uploader("Upload the case-study workbook", type=["xlsx"], help="Use W25823-XLS-ENG.xlsx. The app reads the Raw Data sheet.")
-    local_default = Path(__file__).resolve().parent / "W25823-XLS-ENG.xlsx"
-    file_bytes = uploaded.getvalue() if uploaded is not None else (local_default.read_bytes() if local_default.exists() else None)
-    if file_bytes is not None:
-        st.success("Workbook loaded" if uploaded is not None else "Local workbook detected")
+    # Prefer the workbook bundled in the repository. The uploader is an optional
+    # override, not a requirement for the standard deployed dashboard.
+    local_candidates = [
+        Path(__file__).resolve().parent / "W25823-XLS-ENG.xlsx",
+        Path(__file__).resolve().parent / "data" / "W25823-XLS-ENG.xlsx",
+        Path.cwd() / "W25823-XLS-ENG.xlsx",
+    ]
+    local_default = next((p for p in local_candidates if p.is_file()), None)
+    local_bytes = local_default.read_bytes() if local_default else None
+    with st.expander("Use a different workbook (optional)", expanded=False):
+        uploaded = st.file_uploader(
+            "Replace the bundled case-study workbook", type=["xlsx"],
+            help="Normally you do not need to upload anything: the supplied workbook is bundled with this app."
+        )
+    file_bytes = uploaded.getvalue() if uploaded is not None else local_bytes
+    if uploaded is not None:
+        st.success("Using the alternative workbook you uploaded.")
+    elif local_bytes is not None:
+        st.success("Supplied Concentrix workbook loaded automatically.")
     else:
-        st.info("Upload the supplied Excel workbook to begin.")
+        st.error("The bundled workbook W25823-XLS-ENG.xlsx is missing. Add it beside app.py in the GitHub repository, or use the optional uploader above.")
     st.divider()
     st.markdown("**TARGET OPERATIONALISATION**")
     grace_days = st.number_input("ECS grace period (calendar days)", min_value=0, max_value=30, value=5, step=1,
@@ -353,8 +376,6 @@ with st.sidebar:
     ], index=0, help="Changing this setting changes target labels and every model result.")
     st.divider()
     st.caption("Primary models exclude ECS Status because it is used to construct the target deadline. A second run includes it for sensitivity analysis.")
-    run_importance = st.checkbox("Calculate permutation feature importance", value=True,
-                                 help="Adds validation-set permutation importance (5 repeats) and takes longer to run.")
     run_btn = st.button("Run / refresh analysis", type="primary", use_container_width=True, disabled=file_bytes is None)
 
 # -----------------------------------------------------------------------------
@@ -369,22 +390,28 @@ html(
 )
 
 if file_bytes is None:
-    st.markdown("### Start with the supplied workbook")
-    st.write("Upload **W25823-XLS-ENG.xlsx** in the sidebar. The dashboard will build the target using the documented payment-deadline assumption, train the three required models, and populate the analysis tabs.")
+    st.markdown("### Supplied workbook not found")
+    st.write("The app expected **W25823-XLS-ENG.xlsx** beside `app.py`. Check that the workbook is present in the GitHub repository root alongside the app entry point.")
     st.stop()
+
+@st.cache_data(show_spinner=False)
+def file_digest(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+file_key = file_digest(file_bytes)
+signature = (file_key, int(grace_days), boundary)
 
 if run_btn or "concentrix_analysis" not in st.session_state:
     try:
-        with st.spinner("Preparing the dataset and fitting the three classifiers… this may take a little while."):
+        with st.spinner("Preparing the dataset and fitting the three classifiers…"):
             st.session_state["concentrix_analysis"] = cached_analysis(
-                file_bytes, int(grace_days), boundary, bool(run_importance)
+                file_key, file_bytes, int(grace_days), boundary
             )
-            st.session_state["concentrix_signature"] = (hashlib.sha256(file_bytes).hexdigest(), int(grace_days), boundary, bool(run_importance))
+            st.session_state["concentrix_signature"] = signature
     except Exception as exc:
         st.error(f"Analysis could not be completed: {exc}")
         st.stop()
 
-signature = (hashlib.sha256(file_bytes).hexdigest(), int(grace_days), boundary, bool(run_importance))
 if st.session_state.get("concentrix_signature") != signature:
     st.warning("Your target or analysis settings have changed. Select **Run / refresh analysis** in the sidebar to regenerate the results.")
     st.stop()
@@ -500,11 +527,17 @@ with tabs[1]:
 # -----------------------------------------------------------------------------
 with tabs[2]:
     section("Which indicators carry predictive signal?", "Validation permutation importance · ROC-AUC decrease")
-    if not res["primary"]["importances"]:
-        st.info("Permutation importance was switched off in the sidebar. Enable it and refresh the analysis to calculate indicator rankings.")
+    importances = st.session_state.get("concentrix_importances") if st.session_state.get("concentrix_importances_sig") == signature else None
+    if importances is None:
+        st.info("Permutation importance is the slowest step, so it only runs when you ask for it (about 20–30 seconds the first time, instant afterwards).")
+        if st.button("Calculate indicator importance", type="primary"):
+            with st.spinner("Permuting indicators on the validation sample…"):
+                st.session_state["concentrix_importances"] = cached_importance(res["primary"], signature)
+                st.session_state["concentrix_importances_sig"] = signature
+            st.rerun()
     else:
         all_imp = []
-        for model_name, table in res["primary"]["importances"].items():
+        for model_name, table in importances.items():
             temp = table.copy(); temp["Model"] = model_name; all_imp.append(temp)
         imp_long = pd.concat(all_imp, ignore_index=True)
         imp_long["Importance"] = imp_long["Importance"].clip(lower=0)
@@ -522,7 +555,7 @@ with tabs[2]:
         st.plotly_chart(style_fig(fig, max(420, 28 * len(consensus))), use_container_width=True)
         st.dataframe(consensus, hide_index=True, use_container_width=True)
         st.markdown("#### Model-by-model importance")
-        for model_name, table in res["primary"]["importances"].items():
+        for model_name, table in importances.items():
             with st.expander(model_name):
                 st.dataframe(table, hide_index=True, use_container_width=True)
         st.caption("Permutation importance is a measure of incremental predictive contribution in this validation sample. It is not a causal effect. Low importance does not prove that an indicator has no business relevance.")
