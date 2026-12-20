@@ -1,0 +1,9 @@
+# Shared dependencies for the Streamlit dashboard and reproducible training pipeline
+streamlit>=1.36,<2.0
+pandas>=2.0,<3.0
+numpy>=1.24,<3.0
+scikit-learn>=1.3,<2.0
+plotly>=5.18,<7.0
+matplotlib>=3.7,<4.0
+openpyxl>=3.1,<4.0
+joblib>=1.3,<2.0

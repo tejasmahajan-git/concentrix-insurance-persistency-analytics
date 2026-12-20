@@ -1,0 +1,15 @@
+Variable,Non_Missing,Unique_Values,Data_Type
+Unique_Id,24399,24399,object
+Login_Date,24399,2724,datetime64[ns]
+Cibil_Score,24399,350,int64
+Due_Date,24399,761,datetime64[ns]
+Settlement_Date,24399,714,object
+Agent_Cat,24399,2,object
+Premium_Amt,24399,1075,float64
+Agent_Channel,24399,5,object
+Mode_of_Pay,24399,4,int64
+ECS_Status,24399,2,int64
+Mean_NDPD,24399,3837,float64
+City_Tier,24399,6,object
+Fund_Type,24399,4,object
+Sample,24399,2,int64
