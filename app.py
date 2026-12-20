@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import contextmanager
+import gc
 import io
+import os
 import warnings
 import hashlib
 
@@ -110,6 +113,21 @@ div[data-testid="stAlert"]{border-radius:12px}
 # -----------------------------------------------------------------------------
 # Helpers and model pipeline
 # -----------------------------------------------------------------------------
+# Streamlit Cloud containers report the host machine's CPU count but only get
+# ~1 GB of RAM. Unbounded worker pools copy the fitted forest into every worker
+# and are a classic cause of "Oh no. Error running app" (out of memory).
+N_JOBS = max(1, min(2, os.cpu_count() or 1))
+
+
+@contextmanager
+def guard(label: str):
+    """Show a contained error instead of letting one failing section break the app."""
+    try:
+        yield
+    except Exception as exc:  # StopException/RerunException are BaseException and pass through
+        st.error(f"The **{label}** section could not be displayed: {exc}")
+
+
 def html(markup: str) -> None:
     st.markdown(markup, unsafe_allow_html=True)
 
@@ -198,7 +216,7 @@ def make_pipeline(x: pd.DataFrame, model_name: str) -> Pipeline:
         numeric_pipe = SimpleImputer(strategy="median")
         estimator = RandomForestClassifier(
             n_estimators=400, min_samples_leaf=5, max_features="sqrt",
-            n_jobs=-1, random_state=42,
+            n_jobs=N_JOBS, random_state=42,
         )
     categorical_pipe = Pipeline([
         ("imputer", SimpleImputer(strategy="most_frequent")),
@@ -211,7 +229,7 @@ def make_pipeline(x: pd.DataFrame, model_name: str) -> Pipeline:
     return Pipeline([("preprocess", prep), ("model", estimator)])
 
 
-def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float):
+def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float, keep_models: bool = True):
     x_train, x_val = x.loc[dev], x.loc[~dev]
     y_train, y_val = y.loc[dev], y.loc[~dev]
     if y_train.nunique() < 2 or y_val.nunique() < 2:
@@ -234,7 +252,10 @@ def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float
             "PR-AUC": average_precision_score(y_val, prob),
             "TN": tn, "FP": fp, "FN": fn, "TP": tp,
         })
-        fitted[name], probabilities[name], predictions[name] = pipe, prob, pred
+        probabilities[name], predictions[name] = prob, pred
+        if keep_models:
+            fitted[name] = pipe
+        del pipe
     return {
         "metrics": pd.DataFrame(rows), "models": fitted,
         "probabilities": probabilities, "predictions": predictions,
@@ -242,7 +263,7 @@ def score_models(x: pd.DataFrame, y: pd.Series, dev: pd.Series, threshold: float
     }
 
 
-@st.cache_resource(show_spinner=False, max_entries=4)
+@st.cache_resource(show_spinner=False, max_entries=1)
 def cached_importance(_primary: dict, key: tuple):
     """Permutation importance, computed only when the user asks for it.
     `key` (file hash + settings) is the cache key; `_primary` is not hashed."""
@@ -253,7 +274,7 @@ def cached_importance(_primary: dict, key: tuple):
             warnings.simplefilter("ignore")
             pi = permutation_importance(
                 pipe, x_val, y_val, n_repeats=5, random_state=42,
-                scoring="roc_auc", n_jobs=-1,
+                scoring="roc_auc", n_jobs=1,
             )
         out[name] = pd.DataFrame({
             "Indicator": x_val.columns,
@@ -275,7 +296,7 @@ def calculate_metrics(y_true, probability, threshold):
     }, pred
 
 
-@st.cache_resource(show_spinner=False, max_entries=4)
+@st.cache_resource(show_spinner=False, max_entries=1)
 def cached_analysis(file_key: str, file_bytes: bytes, ecs_grace_days: int, boundary: str):
     raw = pd.read_excel(io.BytesIO(file_bytes), sheet_name="Raw Data")
     required = {"Unique_Id", "Settlement_Date", "Due_Date", "Login_Date", "ECS_Status", "Sample"}
@@ -290,7 +311,9 @@ def cached_analysis(file_key: str, file_bytes: bytes, ecs_grace_days: int, bound
     primary_x = features.drop(columns=["ECS_Status"], errors="ignore")
     primary = score_models(primary_x, target, dev, 0.5)
     sensitivity_x = features.copy()
-    sensitivity = score_models(sensitivity_x, target, dev, 0.5)
+    sensitivity = score_models(sensitivity_x, target, dev, 0.5, keep_models=False)
+    # Only the sensitivity metrics are shown; free the second set of fitted forests.
+    sensitivity = {"metrics": sensitivity["metrics"]}
 
     primary_metrics = primary["metrics"].copy()
     sensitivity_metrics = sensitivity["metrics"].copy()
@@ -333,10 +356,12 @@ def cached_analysis(file_key: str, file_bytes: bytes, ecs_grace_days: int, bound
         "development": int(dev.sum()), "validation": int((~dev).sum()),
         "defaults": int(target.sum()), "default_rate": float(target.mean()),
         "target": target, "valid": valid, "deadline": deadline,
-        "raw": raw, "features": features, "primary_x": primary_x,
+        "raw": raw,
         "primary": primary, "sensitivity": sensitivity,
         "comparison": comparison, "deciles": deciles, "ecs_audit": ecs_audit,
     }
+    del features, primary_x, sensitivity_x
+    gc.collect()
     return summary
 
 
@@ -436,7 +461,7 @@ tabs = st.tabs(["Overview", "Model performance", "Indicator intelligence", "Risk
 # -----------------------------------------------------------------------------
 # Overview
 # -----------------------------------------------------------------------------
-with tabs[0]:
+with tabs[0], guard("Overview"):
     section("Executive readout", "Validation sample · primary specification")
     c1, c2 = st.columns([1.15, 1], gap="large")
     with c1:
@@ -469,7 +494,7 @@ with tabs[0]:
 # -----------------------------------------------------------------------------
 # Model performance
 # -----------------------------------------------------------------------------
-with tabs[1]:
+with tabs[1], guard("Model performance"):
     section("Performance at the selected threshold", "Default threshold = 0.50")
     threshold = st.slider("Classification probability threshold", 0.10, 0.90, 0.50, 0.01,
                           help="Adjusts class predictions and confusion-matrix metrics. ROC-AUC and PR-AUC do not depend on this threshold.")
@@ -525,7 +550,7 @@ with tabs[1]:
 # -----------------------------------------------------------------------------
 # Indicator intelligence
 # -----------------------------------------------------------------------------
-with tabs[2]:
+with tabs[2], guard("Indicator intelligence"):
     section("Which indicators carry predictive signal?", "Validation permutation importance · ROC-AUC decrease")
     importances = st.session_state.get("concentrix_importances") if st.session_state.get("concentrix_importances_sig") == signature else None
     if importances is None:
@@ -563,7 +588,7 @@ with tabs[2]:
 # -----------------------------------------------------------------------------
 # Risk segmentation
 # -----------------------------------------------------------------------------
-with tabs[3]:
+with tabs[3], guard("Risk segmentation"):
     section("Random Forest risk deciles", "D1 = highest predicted risk · D10 = lowest predicted risk")
     dec = res["deciles"].copy()
     c1, c2 = st.columns([1.25, 1], gap="large")
@@ -598,7 +623,7 @@ with tabs[3]:
 # -----------------------------------------------------------------------------
 # Data and methodology
 # -----------------------------------------------------------------------------
-with tabs[4]:
+with tabs[4], guard("Data & methodology"):
     section("Dataset profile", "Raw Data worksheet")
     raw = res["raw"]
     c1, c2, c3 = st.columns(3)
